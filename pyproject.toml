@@ -1,0 +1,25 @@
+[project]
+name = "snip-url-shortener"
+version = "1.0.0"
+description = "URL shortener with a one-round-trip redirect path and asynchronous click analytics."
+requires-python = ">=3.11"
+# Kept in sync with requirements.txt (Docker and CI install from that file).
+dependencies = [
+    "fastapi>=0.115",
+    "uvicorn[standard]>=0.30",
+    "redis>=5.0",
+    "sqlalchemy[asyncio]>=2.0",
+    "aiosqlite>=0.20",
+    "asyncpg>=0.29",
+    "httpx>=0.27",
+]
+
+[tool.pytest.ini_options]
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"
+testpaths = ["tests"]
+filterwarnings = ["ignore::DeprecationWarning:starlette.*"]
+
+[tool.ruff]
+line-length = 110
+target-version = "py311"

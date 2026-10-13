@@ -1,0 +1,518 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Snip</title>
+<meta name="description" content="A URL shortener built to show how redirects stay fast at scale: one Redis round trip, analytics off the hot path.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect width='32' height='32' rx='8' fill='%230071e3'/><path d='M9 20.5l5.5-5.5M17.5 11.5L23 6M12 23a4 4 0 0 1-5.7-5.7l3-3a4 4 0 0 1 5.7 0M20 9a4 4 0 0 1 5.7 5.7l-3 3a4 4 0 0 1-5.7 0' stroke='white' stroke-width='2.4' fill='none' stroke-linecap='round'/></svg>">
+<link rel="stylesheet" href="/static/app.css">
+<style>
+  .hero { padding: 2.5rem 0 1.75rem; }
+  #create { padding: 1rem; }
+  .options { display: flex; gap: 0.25rem; margin: 0.5rem 0 0 0.25rem; }
+  #alias-row { margin-top: 0.5rem; }
+  #alias-row .small { margin: 0.375rem 0 0 1rem; }
+
+  .result { margin-top: 1rem; transform-origin: 50% 0; will-change: transform, opacity, filter; }
+  .result-inner { background: var(--fill); border-radius: 1rem; padding: 1rem 1rem 1rem 1.25rem; display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+  .result-text { flex: 1; min-width: 12rem; }
+  .short { display: block; font-size: 1.375rem; line-height: 1.25; font-weight: 650; letter-spacing: -0.016em; word-break: break-all; }
+  .result-text .small { margin: 0.25rem 0 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .result-actions { display: flex; gap: 0.5rem; }
+  #copy { min-width: 6.5rem; }
+
+  /* Your links: swipe left to delete */
+  .list { list-style: none; margin: 0; padding: 0; overflow: hidden; }
+  .row { position: relative; overflow: hidden; }
+  .row + .row .row-content::before { content: ""; position: absolute; top: 0; left: 1.25rem; right: 0; height: 1px; background: var(--hair); }
+  .row-action { position: absolute; inset: 0; display: flex; justify-content: flex-end; pointer-events: none; }
+  .row-action button {
+    pointer-events: auto; height: 100%; width: 5.5rem; border-radius: 0; background: var(--bad); color: #fff;
+    font-weight: 600; justify-content: flex-end; padding: 0 1.5rem; transform: none !important;
+  }
+  .row-content {
+    position: relative; display: flex; align-items: center; gap: 0.75rem; padding: 0.875rem 1rem 0.875rem 1.25rem;
+    background: var(--surface); touch-action: pan-y; will-change: transform; cursor: default;
+  }
+  .row.dragging .row-content { user-select: none; cursor: grabbing; }
+  .row-main { flex: 1; min-width: 0; }
+  .row-short { font-weight: 600; letter-spacing: -0.008em; display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-dest { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .row-clicks { text-align: right; color: var(--text); white-space: nowrap; }
+  .row-clicks b { font-size: 1.0625rem; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .row-clicks:hover { text-decoration: none; }
+  .row-clicks:hover b { color: var(--accent); }
+  .row-delete { color: var(--bad); }
+  @media (hover: hover) { .row-delete { opacity: 0; } .row:hover .row-delete, .row:focus-within .row-delete { opacity: 1; } }
+  @media (hover: none) { .row-delete { display: none; } .row:focus-within .row-delete { display: inline-flex; } }
+  .empty { padding: 1.25rem; margin: 0; text-align: center; }
+
+  /* Under the hood */
+  .sys-meta { margin: 0.875rem 0 0; }
+  .sys-meta b { color: var(--text-2); font-weight: 600; }
+  svg.arch { width: 100%; height: auto; display: block; margin: 0.5rem 0 1rem; }
+  svg.arch rect { fill: var(--fill); }
+  svg.arch rect.hot { fill: color-mix(in srgb, var(--accent) 14%, transparent); }
+  svg.arch text { fill: var(--text); font: 600 13px system-ui, -apple-system, sans-serif; letter-spacing: -0.005em; }
+  svg.arch text.sub { fill: var(--muted); font-size: 11px; font-weight: 400; letter-spacing: 0.01em; }
+  svg.arch text.lbl { fill: var(--muted); font-size: 11px; font-weight: 500; }
+  svg.arch path { stroke: var(--muted); fill: none; stroke-width: 1.25; }
+  svg.arch path.hot { stroke: var(--accent); stroke-width: 1.75; }
+  svg.arch path.dash { stroke-dasharray: 4 4; }
+  .how ul { margin: 0; padding-left: 1.1rem; color: var(--muted); }
+  .how li { margin-bottom: 0.5rem; }
+  .how li b { color: var(--text); font-weight: 600; }
+  pre { margin: 0.75rem 0 0; background: var(--fill); border-radius: 0.75rem; padding: 0.875rem 1rem; overflow-x: auto; font: 0.78rem/1.6 var(--mono); }
+  footer { margin-top: 3rem; display: flex; gap: 1.25rem; flex-wrap: wrap; }
+</style>
+</head>
+<body>
+<nav class="nav" aria-label="Main">
+  <a class="brand" href="/">Snip</a>
+  <div class="links"><a href="#how">How it works</a><a href="/docs">API</a><a href="https://github.com/Aya04LA/url-shortener">GitHub</a></div>
+</nav>
+<div class="sentinel" aria-hidden="true"></div>
+
+<main>
+  <header class="hero">
+    <h1>Short links.<br>Fast redirects.</h1>
+    <p class="lede">Paste a long link and get a short one. Every click is counted without slowing the redirect down.</p>
+  </header>
+
+  <form class="card" id="create" novalidate>
+    <label class="vh" for="url">Long link</label>
+    <div class="field" id="url-field">
+      <input id="url" name="url" type="text" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false"
+             placeholder="Paste a long link" aria-describedby="url-error" required>
+      <button class="primary" type="submit" id="submit">Shorten</button>
+    </div>
+    <p class="error" id="url-error" role="alert"></p>
+    <div class="options">
+      <button type="button" class="plain" id="alias-toggle" aria-expanded="false" aria-controls="alias-row">Custom alias</button>
+    </div>
+    <div id="alias-row" hidden>
+      <label class="vh" for="alias">Custom alias</label>
+      <div class="field" id="alias-field">
+        <span class="prefix" id="alias-prefix" aria-hidden="true"></span>
+        <input id="alias" name="alias" type="text" autocomplete="off" autocapitalize="off" spellcheck="false"
+               placeholder="my-link" maxlength="32" aria-describedby="alias-hint alias-error">
+      </div>
+      <p class="small" id="alias-hint">3–32 letters, numbers, - or _</p>
+      <p class="error" id="alias-error" role="alert"></p>
+    </div>
+
+    <div class="result" id="result" hidden aria-live="polite">
+      <div class="result-inner">
+        <div class="result-text">
+          <a class="short" id="short" target="_blank" rel="noopener"></a>
+          <p class="small" id="dest"></p>
+        </div>
+        <div class="result-actions">
+          <button type="button" class="primary" id="copy">Copy</button>
+          <a class="button" id="stats-link">Stats</a>
+        </div>
+      </div>
+    </div>
+  </form>
+
+  <section class="section" aria-labelledby="yours-h">
+    <div class="section-head">
+      <h2 id="yours-h">Your links</h2>
+      <span class="small" id="list-hint"></span>
+    </div>
+    <div class="card" style="padding:0;overflow:hidden">
+      <ul class="list" id="list"></ul>
+      <p class="small empty" id="empty">Links you make appear here. They're remembered on this device only.</p>
+    </div>
+  </section>
+
+  <section class="section" id="system" aria-labelledby="sys-h">
+    <div class="section-head">
+      <h2 id="sys-h">Under the hood</h2>
+      <span class="small">Live, refreshes every 2s</span>
+    </div>
+    <div class="tiles">
+      <div class="tile"><div class="k caps">Cache hit rate</div><div class="v" id="t-hit">–</div></div>
+      <div class="tile"><div class="k caps">Lookups</div><div class="v" id="t-lookups">–</div></div>
+      <div class="tile"><div class="k caps">Clicks queued</div><div class="v" id="t-queue">–</div></div>
+      <div class="tile"><div class="k caps">Worker seen</div><div class="v" id="t-worker">–</div></div>
+    </div>
+    <p class="small sys-meta" id="sys-meta"></p>
+  </section>
+
+  <section class="section how" id="how" aria-labelledby="how-h">
+    <h2 id="how-h">How it works</h2>
+    <svg class="arch" viewBox="0 0 640 214" role="img" aria-label="A click goes from the browser to the stateless API, which makes one round trip to Redis to read the cached link and record the click, then returns a 302 redirect. Separately, an aggregator reads click events from a Redis stream in batches and writes totals to PostgreSQL. The API only queries PostgreSQL on a cache miss.">
+      <defs>
+        <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--muted);stroke:none"/></marker>
+        <marker id="ah" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto"><path d="M0 0L10 5L0 10z" style="fill:var(--accent);stroke:none"/></marker>
+      </defs>
+      <rect x="8" y="36" width="112" height="52" rx="12"/><text x="64" y="67" text-anchor="middle">Browser</text>
+      <rect class="hot" x="200" y="36" width="128" height="52" rx="12"/><text x="264" y="59" text-anchor="middle">Snip API</text><text class="sub" x="264" y="75" text-anchor="middle">stateless</text>
+      <rect class="hot" x="420" y="36" width="212" height="52" rx="12"/><text x="526" y="59" text-anchor="middle">Redis</text><text class="sub" x="526" y="75" text-anchor="middle">link cache + click stream</text>
+      <rect x="200" y="154" width="128" height="52" rx="12"/><text x="264" y="177" text-anchor="middle">PostgreSQL</text><text class="sub" x="264" y="193" text-anchor="middle">source of truth</text>
+      <rect x="420" y="154" width="212" height="52" rx="12"/><text x="526" y="177" text-anchor="middle">Aggregator</text><text class="sub" x="526" y="193" text-anchor="middle">batches of up to 500</text>
+      <path class="hot" d="M120 52H198" marker-end="url(#ah)"/><text class="lbl" x="159" y="44" text-anchor="middle">GET /abc1234</text>
+      <path class="hot" d="M200 74H122" marker-end="url(#ah)"/><text class="lbl" x="159" y="102" text-anchor="middle">302</text>
+      <path class="hot" d="M328 62H418" marker-end="url(#ah)"/><text class="lbl" x="373" y="54" text-anchor="middle">1 round trip</text>
+      <path d="M526 88V152" marker-end="url(#a)"/><text class="lbl" x="534" y="124">stream</text>
+      <path d="M420 180H330" marker-end="url(#a)"/><text class="lbl" x="375" y="172" text-anchor="middle">upsert</text>
+      <path class="dash" d="M264 88V152" marker-end="url(#a)"/><text class="lbl" x="272" y="124">on cache miss</text>
+    </svg>
+    <ul>
+      <li><b>The redirect never waits on a database.</b> One Lua script reads the cached link and appends the click to a Redis Stream in a single round trip.</li>
+      <li><b>Analytics are batched off the hot path.</b> An aggregator drains the stream and folds hundreds of clicks into a few upserts. If it crashes, unacknowledged events are retried, not lost.</li>
+      <li><b>Codes are unique and unguessable.</b> Each link's database id goes through a keyed Feistel permutation, so there are no collision checks and you can't enumerate links by counting.</li>
+      <li><b>Unknown codes are cached too.</b> Requests for made-up codes stop at Redis instead of hammering the database.</li>
+    </ul>
+    <pre>curl -sI <span id="origin"></span>/&lt;code&gt; | grep -iE 'location|x-cache|server-timing'</pre>
+  </section>
+
+  <footer class="small">
+    <a href="https://github.com/Aya04LA/url-shortener">Source on GitHub</a>
+    <a href="/docs">API docs</a>
+    <span>Rate limiting by <a href="https://github.com/Aya04LA/ratelimiter-lab">Rate Limiter Lab</a></span>
+  </footer>
+</main>
+
+<script src="/static/ui.js"></script>
+<script>
+(() => {
+  const { Spring, animate, project, rubberband, toast, fmt, host, ago } = UI;
+  const $ = (s, root = document) => root.querySelector(s);
+  const STORE_KEY = "snip.links";
+  const REVEAL = 88; // px the delete button needs
+
+  UI.stickyNav();
+  $("#origin").textContent = location.origin;
+  $("#alias-prefix").textContent = `${location.host}/`;
+  $("#list-hint").textContent = matchMedia("(hover: hover)").matches ? "Drag a row left, or hover to delete" : "Swipe left to delete";
+
+  // ---------- Local list (per-device convenience; never required) ----------
+  let links = [];
+  try { links = JSON.parse(localStorage.getItem(STORE_KEY) || "[]"); } catch {}
+  const save = () => { try { localStorage.setItem(STORE_KEY, JSON.stringify(links.slice(0, 50))); } catch {} };
+  const counts = new Map();
+
+  // ---------- Create ----------
+  const form = $("#create"), urlInput = $("#url"), aliasInput = $("#alias");
+  const aliasToggle = $("#alias-toggle"), aliasRow = $("#alias-row");
+  let busy = false;
+
+  function setError(field, message) {
+    const input = field === "alias" ? aliasInput : urlInput;
+    $(`#${field}-error`).textContent = message || "";
+    $(`#${field}-field`).classList.toggle("invalid", !!message);
+    input.setAttribute("aria-invalid", message ? "true" : "false");
+    if (message && field === "alias" && aliasRow.hidden) toggleAlias(true);
+  }
+  // Errors clear the moment the input changes: validate inline, not only on submit.
+  urlInput.addEventListener("input", () => setError("url", ""));
+  aliasInput.addEventListener("input", () => {
+    const v = aliasInput.value.trim();
+    setError("alias", v && !/^[A-Za-z0-9_-]*$/.test(v) ? "Only letters, numbers, - and _." : "");
+  });
+
+  function toggleAlias(open = aliasRow.hidden) {
+    aliasRow.hidden = !open;
+    aliasToggle.setAttribute("aria-expanded", String(open));
+    aliasToggle.textContent = open ? "No custom alias" : "Custom alias";
+    if (open) aliasInput.focus(); else { aliasInput.value = ""; setError("alias", ""); }
+  }
+  aliasToggle.addEventListener("click", () => toggleAlias());
+
+  form.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (busy) return;
+    const url = urlInput.value.trim();
+    if (!url) { setError("url", "Paste a link to shorten."); urlInput.focus(); return; }
+    busy = true;
+    $("#submit").textContent = "Shortening…";
+    try {
+      const r = await fetch("/api/links", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url, alias: aliasRow.hidden ? null : aliasInput.value.trim() || null }),
+      });
+      const body = await r.json().catch(() => ({}));
+      if (!r.ok) {
+        setError(body.field === "alias" ? "alias" : "url", body.error || "Something went wrong. Try again.");
+        return;
+      }
+      links.unshift({ code: body.code, short_url: body.short_url, url: body.url, token: body.manage_token, created_at: body.created_at });
+      save();
+      showResult(body);
+      renderList(body.code);
+      urlInput.value = "";
+      if (!aliasRow.hidden) toggleAlias(false);
+    } catch {
+      setError("url", "Couldn't reach the server. Check your connection.");
+    } finally {
+      busy = false;
+      $("#submit").textContent = "Shorten";
+    }
+  });
+
+  // The result materialises out of the form: scale, blur and opacity move together on one spring.
+  const resultSpring = new Spring(0, { damping: 1, response: 0.4 });
+  function showResult(link) {
+    const el = $("#result");
+    $("#short").textContent = link.short_url.replace(/^https?:\/\//, "");
+    $("#short").href = link.short_url;
+    $("#dest").textContent = `→ ${link.url}`;
+    $("#stats-link").href = `/s/${link.code}`;
+    $("#copy").dataset.url = link.short_url;
+    $("#copy").textContent = "Copy";
+    el.hidden = false;
+    resultSpring.jump(0);
+    resultSpring.target = 1;
+    animate(el, [resultSpring], () => {
+      const p = resultSpring.x;
+      el.style.opacity = String(p);
+      el.style.transform = `translateY(${(1 - p) * -8}px) scale(${0.96 + 0.04 * p})`;
+      el.style.filter = p > 0.995 ? "none" : `blur(${(1 - p) * 8}px)`;
+    });
+  }
+
+  let copyTimer;
+  $("#copy").addEventListener("click", async (e) => {
+    const btn = e.currentTarget;
+    try { await navigator.clipboard.writeText(btn.dataset.url); btn.textContent = "Copied ✓"; }
+    catch { getSelection().selectAllChildren($("#short")); btn.textContent = "Press Ctrl+C"; }
+    clearTimeout(copyTimer);
+    copyTimer = setTimeout(() => (btn.textContent = "Copy"), 1800);
+  });
+
+  // ---------- Your links ----------
+  const list = $("#list");
+
+  function renderList(enteringCode) {
+    list.textContent = "";
+    for (const link of links) list.appendChild(makeRow(link));
+    $("#empty").hidden = links.length > 0;
+    if (enteringCode) {
+      const li = list.querySelector(`[data-code="${CSS.escape(enteringCode)}"]`);
+      if (li) enter(li, "top");
+    }
+    refreshCounts();
+  }
+
+  function makeRow(link) {
+    const li = document.createElement("li");
+    li.className = "row";
+    li.dataset.code = link.code;
+    const short = link.short_url.replace(/^https?:\/\//, "");
+    li.innerHTML = `
+      <div class="row-action"><button type="button" tabindex="-1" aria-hidden="true">Delete</button></div>
+      <div class="row-content">
+        <div class="row-main">
+          <a class="row-short" target="_blank" rel="noopener" draggable="false"></a>
+          <span class="small row-dest"></span>
+        </div>
+        <a class="row-clicks" draggable="false"><b>${counts.has(link.code) ? fmt(counts.get(link.code)) : "–"}</b> <span class="small">clicks</span></a>
+        <button type="button" class="plain row-delete">Delete</button>
+      </div>`;
+    const a = li.querySelector(".row-short");
+    a.textContent = short;
+    a.href = link.short_url;
+    li.querySelector(".row-dest").textContent = host(link.url) + new URL(link.url, location.href).pathname.replace(/\/$/, "");
+    li.querySelector(".row-clicks").href = `/s/${link.code}`;
+    li.querySelector(".row-clicks").setAttribute("aria-label", `Stats for ${short}`);
+    li.querySelector(".row-delete").setAttribute("aria-label", `Delete ${short}`);
+    attachSwipe(li, link);
+    return li;
+  }
+
+  // Rows enter along the path they'll leave by: new ones drop in from the form above,
+  // restored ones slide back in from the left edge they were swiped off.
+  function enter(li, from) {
+    const p = new Spring(0, { damping: 1, response: 0.4 });
+    p.target = 1;
+    const content = $(".row-content", li);
+    const height = li.offsetHeight;
+    animate(li, [p], () => {
+      li.style.height = p.x >= 1 ? "" : `${height * p.x}px`;
+      li.style.opacity = String(p.x);
+      content.style.transform = from === "top" ? `translateY(${(1 - p.x) * -12}px)` : `translateX(${(1 - p.x) * -li.offsetWidth}px)`;
+    }, () => { content.style.transform = ""; li._x?.jump(0); });
+  }
+
+  let openRow = null;
+  function attachSwipe(li, link) {
+    const content = $(".row-content", li), action = $(".row-action button", li);
+    const x = new Spring(0);
+    li._x = x;
+    const render = () => {
+      content.style.transform = `translateX(${x.x}px)`;
+      // The red action grows with the drag, so the motion telegraphs "keep going to delete".
+      action.style.width = `${Math.max(REVEAL, -x.x)}px`;
+    };
+    const settle = (target, velocity = 0, then) => {
+      // A release that carried momentum earns a little bounce; programmatic moves don't.
+      x.configure({ damping: velocity ? 0.85 : 1, response: 0.32 });
+      x.v = velocity;
+      x.target = target;
+      animate(li, [x], render, then);
+    };
+    li._close = () => { if (x.target !== 0) settle(0); };
+
+    let state = "idle", startX = 0, startY = 0, base = 0, width = 0, history = [], swallowClick = false;
+
+    content.addEventListener("pointerdown", (e) => {
+      if (e.button !== 0) return;
+      state = "pending";
+      startX = e.clientX; startY = e.clientY;
+      width = li.offsetWidth;
+      // Grab it wherever it is right now, even mid-animation (interruptible).
+      animate(li, [], () => {});
+      base = x.x;
+      history = [{ t: e.timeStamp, x: base }];
+    });
+
+    content.addEventListener("pointermove", (e) => {
+      if (state === "idle") return;
+      const dx = e.clientX - startX, dy = e.clientY - startY;
+      if (state === "pending") {
+        if (Math.abs(dy) > 10 && Math.abs(dy) > Math.abs(dx)) { state = "idle"; return; } // a scroll
+        if (Math.abs(dx) < 10) return; // hysteresis before committing to a drag
+        state = "drag";
+        try { content.setPointerCapture(e.pointerId); } catch {} // pointer may already be gone
+        li.classList.add("dragging");
+        if (openRow && openRow !== li) openRow._close();
+        startX = e.clientX; // start tracking from here so the row doesn't jump 10px
+      }
+      let pos = base + (e.clientX - startX);
+      if (pos > 0) pos = rubberband(pos, width);
+      else if (pos < -width) pos = -width - rubberband(-width - pos, width);
+      x.jump(pos);
+      render();
+      history.push({ t: e.timeStamp, x: pos });
+      while (history.length > 2 && e.timeStamp - history[0].t > 100) history.shift();
+    });
+
+    const release = () => {
+      if (state === "drag") {
+        swallowClick = true;
+        const first = history[0], last = history[history.length - 1];
+        const velocity = last.t > first.t ? (last.x - first.x) / ((last.t - first.t) / 1000) : 0;
+        const projected = x.x + project(velocity); // where the flick would come to rest
+        if (projected < -width * 0.6) {
+          settle(-width, velocity, () => removeRow(li, link));
+        } else if (projected < -REVEAL / 2) {
+          openRow = li;
+          settle(-REVEAL, velocity);
+        } else {
+          if (openRow === li) openRow = null;
+          settle(0, velocity);
+        }
+      } else if (state === "pending" && x.x < -1) {
+        swallowClick = true; // a tap on an open row closes it instead of following the link
+        if (openRow === li) openRow = null;
+        settle(0);
+      }
+      state = "idle";
+      li.classList.remove("dragging");
+    };
+    content.addEventListener("pointerup", release);
+    content.addEventListener("pointercancel", () => { if (state === "drag") release(); state = "idle"; });
+    content.addEventListener("click", (e) => {
+      if (swallowClick) { e.preventDefault(); e.stopPropagation(); swallowClick = false; }
+    }, true);
+
+    const deleteNow = () => settle(-li.offsetWidth, 0, () => removeRow(li, link));
+    action.addEventListener("click", deleteNow);
+    $(".row-delete", li).addEventListener("click", deleteNow);
+  }
+
+  // ---------- Delete with undo ----------
+  // No "are you sure?" dialog: the row goes immediately and Undo is offered for
+  // 5 seconds. The server delete is only sent once that window closes.
+  const pendingDeletes = new Map();
+
+  async function removeRow(li, link) {
+    if (openRow === li) openRow = null;
+    const index = links.findIndex((l) => l.code === link.code);
+    if (index === -1) return;
+    links.splice(index, 1);
+    save();
+    const p = new Spring(1, { damping: 1, response: 0.3 });
+    p.target = 0;
+    const height = li.offsetHeight;
+    animate(li, [p], () => { li.style.height = `${height * p.x}px`; }, () => {
+      li.remove();
+      $("#empty").hidden = links.length > 0;
+    });
+
+    pendingDeletes.set(link.code, link);
+    const short = link.short_url.replace(/^https?:\/\//, "");
+    const result = await toast(`Deleted ${short}`, { action: "Undo" });
+    if (!pendingDeletes.has(link.code)) return;
+    pendingDeletes.delete(link.code);
+    if (result === "action") {
+      links.splice(Math.min(index, links.length), 0, link);
+      save();
+      renderList();
+      const restored = list.querySelector(`[data-code="${CSS.escape(link.code)}"]`);
+      if (restored) enter(restored, "left");
+      return;
+    }
+    await sendDelete(link);
+  }
+
+  async function sendDelete(link, keepalive = false) {
+    try {
+      const r = await fetch(`/api/links/${encodeURIComponent(link.code)}`, {
+        method: "DELETE", headers: { Authorization: `Bearer ${link.token}` }, keepalive,
+      });
+      if (!r.ok && r.status !== 404 && !keepalive) toast("Couldn't delete that link on the server.");
+    } catch {
+      if (!keepalive) toast("Couldn't reach the server to delete that link.");
+    }
+  }
+  // Leaving during the undo window still deletes: the user already decided.
+  addEventListener("pagehide", () => {
+    for (const link of pendingDeletes.values()) sendDelete(link, true);
+    pendingDeletes.clear();
+  });
+
+  // ---------- Live data ----------
+  async function refreshCounts() {
+    await Promise.all(links.slice(0, 12).map(async (link) => {
+      try {
+        const r = await fetch(`/api/links/${encodeURIComponent(link.code)}/stats`);
+        if (!r.ok) return;
+        const { total } = await r.json();
+        counts.set(link.code, total);
+        const b = list.querySelector(`[data-code="${CSS.escape(link.code)}"] .row-clicks b`);
+        if (b) b.textContent = fmt(total);
+      } catch {}
+    }));
+  }
+
+  async function refreshSystem() {
+    try {
+      const s = await (await fetch("/api/system")).json();
+      $("#t-hit").textContent = s.cache_hit_rate == null ? "–" : `${Math.round(s.cache_hit_rate * 100)}%`;
+      $("#t-lookups").textContent = fmt(s.lookups);
+      $("#t-queue").textContent = fmt(s.queue_backlog);
+      $("#t-worker").textContent = ago(s.worker_last_seen);
+      const meta = $("#sys-meta");
+      meta.textContent = "";
+      for (const [k, v] of [["Cache", s.cache], ["Database", s.database], ["Instance", s.instance]]) {
+        const b = document.createElement("b");
+        b.textContent = v;
+        meta.append(`${meta.childNodes.length ? " · " : ""}${k} `, b);
+      }
+    } catch {}
+  }
+
+  const every = (ms, fn) => setInterval(() => { if (document.visibilityState === "visible") fn(); }, ms);
+  renderList();
+  refreshSystem();
+  every(2000, refreshSystem);
+  every(5000, refreshCounts);
+})();
+</script>
+</body>
+</html>

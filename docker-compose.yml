@@ -1,0 +1,57 @@
+# The full distributed setup:
+#   3 stateless API instances behind nginx, a separate aggregator worker,
+#   Redis (cache + click stream) and Postgres (source of truth).
+# Optionally point RATE_LIMITER_URL at a running Rate Limiter Lab.
+#
+#   docker compose up --build    then open http://localhost:8080
+services:
+  postgres:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: snip
+      POSTGRES_PASSWORD: snip
+      POSTGRES_DB: snip
+    healthcheck:
+      test: ["CMD", "pg_isready", "-U", "snip"]
+      interval: 2s
+      retries: 15
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "256mb", "--maxmemory-policy", "volatile-lru"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 2s
+      retries: 10
+
+  api:
+    build: .
+    environment: &env
+      DATABASE_URL: postgresql://snip:snip@postgres:5432/snip
+      REDIS_URL: redis://redis:6379/0
+      SECRET_KEY: change-me-in-production
+      PUBLIC_BASE_URL: http://localhost:8080
+      RUN_WORKER: "false"
+      RATE_LIMITER_URL: ${RATE_LIMITER_URL:-}
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+    deploy:
+      replicas: 3
+
+  worker:
+    build: .
+    command: ["python", "-m", "app.worker"]
+    environment: *env
+    depends_on:
+      postgres: { condition: service_healthy }
+      redis: { condition: service_healthy }
+
+  lb:
+    image: nginx:1.27-alpine
+    ports:
+      - "8080:80"
+    volumes:
+      - ./deploy/nginx.conf:/etc/nginx/nginx.conf:ro
+    depends_on:
+      - api
