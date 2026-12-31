@@ -195,3 +195,7 @@ curl -X DELETE -H "Authorization: Bearer $ADMIN_TOKEN" https://your-site/api/lin
 | `GET /api/system` | cache hit rate, queue backlog, uncounted clicks, worker heartbeat |
 | `GET /health` | `503` when the database is down · `GET /health/live`: is the process running |
 | `GET /docs` | interactive OpenAPI docs |
+
+## Licence
+
+[MIT](LICENSE)
