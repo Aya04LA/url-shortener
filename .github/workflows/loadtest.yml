@@ -1,9 +1,13 @@
-# The numbers in the README come from here. Started by hand. Three machines, because
+# The numbers in the README come from here. Started by hand, or when the test itself
+# changes on a branch. Three machines, because
 # GitHub's differ a lot and one lucky or unlucky run says little.
 name: Load test
 
 on:
   workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths: ["loadtest/**", ".github/workflows/loadtest.yml"]
 
 permissions:
   contents: read
