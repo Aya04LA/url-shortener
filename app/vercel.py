@@ -1,4 +1,4 @@
-"""Vercel entrypoint: every route is rewritten here (see vercel.json).
+"""Vercel starts here (`tool.vercel.entrypoint` in pyproject.toml).
 
 Vercel only runs code while it answers a request, so there's no background worker:
 waiting clicks are added up whenever someone looks at the numbers.

@@ -21,7 +21,7 @@ A URL shortener where a cached redirect costs **one Redis round trip and no data
 | **Service reuse** | Link creation can be limited by [Rate Limiter Lab](https://github.com/Aya04LA/ratelimiter-lab)'s `/v1/check` (project #1). Without it, or when it's down, a simpler built-in limit takes over. |
 | **Safety & privacy** | Blocks `javascript:`/`data:` links, `user@host` phishing URLs, private addresses and redirect loops, and shows look-alike names (`аpple.com` with a Cyrillic а) as `xn--…`. Stores no IP addresses or user agents, only a referrer host and a device class. Delete tokens are stored hashed. |
 | **Interface craft** | Swipe-to-delete with 1:1 tracking, momentum projection, rubber-banding and undo instead of a confirm dialog, and the same with a keyboard or a screen reader; spring-driven motion throughout; reduced-motion, reduced-transparency and high-contrast support. |
-| **Testing** | 190 tests across both store backends; CI runs them against real Redis **and** real Postgres, then starts all seven containers and stops the worker, Redis and Postgres in turn. |
+| **Testing** | 190+ tests across both store backends; CI runs them against real Redis **and** real Postgres, then starts all seven containers and stops the worker, Redis and Postgres in turn. |
 
 ## Architecture
 
@@ -151,7 +151,7 @@ python3 deploy/smoke.py http://localhost:8080 --break
 
 On **Vercel**, with free databases from its marketplace:
 
-1. Import this repository. `vercel.json` and `api/index.py` do the rest.
+1. Import this repository. `app/vercel.py` holds the settings for it.
 2. In the project's **Storage** tab, add **Neon** (Postgres) and **Upstash for Redis**. They set `DATABASE_URL` and `REDIS_URL` or `KV_URL`.
 3. Redeploy once, so that the app sees them. `/health` should answer `"database": true, "cache": true`.
 
