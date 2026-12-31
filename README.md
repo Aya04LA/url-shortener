@@ -6,6 +6,8 @@ A URL shortener where a cached redirect costs **one Redis round trip and no data
 
 ![Making a short link, clicking it, and watching its numbers](docs/demo.gif)
 
+<sub>The clicks in this recording come from a script.</sub>
+
 ## What it shows
 
 | | |
@@ -65,7 +67,7 @@ app/
 
 **At-least-once analytics.** The worker commits to Postgres, then acknowledges the stream entries. A crash between the two re-delivers the batch, so a few clicks could be counted twice. The alternative (ack first) risks losing them. For click counts, rare over-counting beats silent loss. Exactly-once would store each batch's stream IDs in a `processed_batches` table inside the same transaction and skip duplicates.
 
-**What can get lost.** Clicks made while Redis is down (`/api/system` reports how many), and the oldest ones if the worker is away for more than 100,000 clicks. If Redis restarts without its data, the waiting clicks are gone, and counting goes on with a new consumer group.
+**What can get lost.** Clicks made while Redis is down or overloaded (each instance reports its own number in `/api/system`), and the oldest ones if the worker is away for more than 100,000 clicks. If Redis restarts without its data, the waiting clicks are gone, and counting goes on with a new consumer group.
 
 **Bounded stream.** `XADD … MAXLEN ~ 100000`: if the worker is down long enough, the oldest unprocessed clicks are dropped instead of Redis running out of memory. Redis runs with `volatile-lru`, so under memory pressure it evicts *cache entries* (which have TTLs) and never the stream.
 
@@ -85,7 +87,24 @@ app/
 
 `k6 run loadtest/k6.js` against `docker compose up` (3 API instances + worker + Redis + Postgres): 200 links, skewed popularity, 2% unknown codes, ramping to 3,000 req/s.
 
-To measure it, start the *Load test* workflow, or run `CREATE_LIMIT=1000 docker compose up --build --detach --wait` and then `k6 run loadtest/k6.js`.
+Six runs on GitHub Actions machines (31 December 2026). Each has 4 vCPUs, shared by k6, nginx, 3 API instances, the worker, Redis and Postgres:
+
+| | Fastest run | Slowest run |
+|---|---|---|
+| Processor | AMD EPYC 9V45 | AMD EPYC 9V74 |
+| Redirect, median | 1.0 ms | 13 ms |
+| p95 | 8.6 ms | 386 ms |
+| p99 | 25 ms | 1.8 s |
+| Failed requests | 0 of 340,668 | 0 of 326,787 |
+| Redirects counted | all 333,625 | 319,646 of 320,113 (99.85%) |
+
+98% of lookups were answered by the cache; the other 2% asked for codes that don't exist. Over all six runs, 1,975,266 of 1,976,233 redirects were counted, and the queue was empty when the traffic stopped.
+
+3,000 requests/s is more than the slower machines can take with everything on 4 vCPUs: two runs met the latency goals (p95 under 25 ms, p99 under 50 ms), four didn't. When a request waits over a second for a Redis connection, the app redirects from Postgres and gives up the click. That's where the 967 went.
+
+The first round of this test showed the worker falling behind by up to 55,000 clicks. It sent one `UPDATE` per link; now one statement adds up the whole batch, about three times as fast.
+
+To repeat it, start the *Load test* workflow, or run `CREATE_LIMIT=1000 docker compose up --build --detach --wait` and then `k6 run loadtest/k6.js`.
 
 ## Scaling it further
 
