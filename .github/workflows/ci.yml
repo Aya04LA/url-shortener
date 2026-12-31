@@ -2,8 +2,10 @@ name: CI
 
 on:
   push:
-    branches: [main]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   test:
@@ -24,21 +26,27 @@ jobs:
         options: >-
           --health-cmd "pg_isready -U snip" --health-interval 2s --health-retries 15
     steps:
-      - uses: actions/checkout@v5
-      - uses: actions/setup-python@v6
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.13"
           cache: pip
       - run: pip install -r requirements-dev.txt
-      # Same suite against real Redis and real Postgres (locally it uses fakeredis + SQLite).
+      - run: ruff check . && ruff format --check .
+      # What you get locally (fakeredis + SQLite), then real Redis and real Postgres.
+      - run: pytest -q
       - run: pytest -v
         env:
           REDIS_TEST_URL: redis://localhost:6379/0
           DATABASE_TEST_URL: postgresql://snip:snip@localhost:5432/snip_test
 
-  docker:
+  stack:
     runs-on: ubuntu-latest
-    needs: test
     steps:
-      - uses: actions/checkout@v5
-      - run: docker build -t snip .
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - name: Start 3 instances, the worker, nginx, Redis and Postgres
+        run: docker compose up --build --detach --wait --wait-timeout 180
+      - name: Check it, then stop the worker, Redis and Postgres in turn
+        run: python3 deploy/smoke.py http://localhost:8080 --break
+      - if: failure()
+        run: docker compose logs --tail 50

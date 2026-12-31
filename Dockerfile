@@ -13,5 +13,9 @@ RUN useradd --create-home appuser && chown appuser /srv
 USER appuser
 
 EXPOSE 8000
-# --proxy-headers makes request.client.host the real client IP behind a load balancer.
-CMD ["sh", "-c", "uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --proxy-headers --forwarded-allow-ips='*'"]
+# Forwarded addresses are only believed from the proxies in FORWARDED_ALLOW_IPS (uvicorn's
+# default is 127.0.0.1): otherwise anyone could pretend to be someone else.
+# Idle connections stay open longer than the load balancer keeps them (60 s), so that it never
+# sends a request down one that is just being closed.
+# No access log: it costs time on every request, and it would keep visitors' addresses.
+CMD ["sh", "-c", "exec uvicorn app.main:app --host 0.0.0.0 --port ${PORT} --no-access-log --timeout-keep-alive 75"]

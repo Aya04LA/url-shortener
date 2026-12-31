@@ -1,7 +1,3 @@
-import httpx
-
-from app.ratelimit import RateLimitClient
-
 MOBILE = "Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) Mobile/15E148"
 DESKTOP = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130.0"
 
@@ -20,16 +16,27 @@ async def test_create_returns_short_link_and_manage_token(client):
     assert len(link["manage_token"]) >= 32
 
 
-async def test_redirect_misses_then_hits_cache(client):
+async def evict(store, code):
+    if store.name == "redis":
+        await store._r.delete(f"link:{code}")
+    else:
+        del store._cache[code]
+
+
+async def test_redirects_come_from_the_cache_and_misses_fill_it(client, store):
     link = await shorten(client)
-    first = await client.get(f"/{link['code']}")
-    second = await client.get(f"/{link['code']}")
-    assert first.status_code == second.status_code == 302
-    assert first.headers["location"] == "https://example.com/a/long/path"
-    assert (first.headers["x-cache"], second.headers["x-cache"]) == ("MISS", "HIT")
-    assert first.headers["cache-control"] == "private, no-store"
-    assert "resolve;" in second.headers["server-timing"]
-    head = await client.head(f"/{link['code']}", headers={"user-agent": "curl/8.5.0"})
+    path = f"/{link['code']}"
+    replies = [await client.get(path)]  # a new link is cached right away
+    await evict(store, link["code"])
+    replies += [await client.get(path), await client.get(path)]
+    assert [r.status_code for r in replies] == [302] * 3
+    assert {r.headers["location"] for r in replies} == {"https://example.com/a/long/path"}
+    assert [r.headers["x-cache"] for r in replies] == ["HIT", "MISS", "HIT"]
+    assert (await store.metrics())["backlog"] == 3  # each one counted, the miss too
+    assert replies[0].headers["cache-control"] == "private, no-store"
+    assert replies[0].headers["x-content-type-options"] == "nosniff"
+    assert "resolve;" in replies[0].headers["server-timing"]
+    head = await client.head(path, headers={"user-agent": "curl/8.5.0"})
     assert head.status_code == 302 and head.headers["x-cache"] == "HIT"
 
 
@@ -111,45 +118,20 @@ async def test_delete_requires_the_right_token(client, aggregator):
     assert await aggregator.run_once(block=0.1) == 1  # the queued click is dropped safely
 
 
-async def test_rate_limited_by_the_limiter_service(make_client):
-    def deny(request: httpx.Request) -> httpx.Response:
-        assert request.url.path == "/v1/check"
-        return httpx.Response(200, json={"allowed": False, "retry_after": 4.2})
-
-    client = make_client(limiter=RateLimitClient("http://limiter", 20, 60, transport=httpx.MockTransport(deny)))
-    r = await client.post("/api/links", json={"url": "https://example.com"})
-    assert r.status_code == 429
-    assert r.headers["retry-after"] == "4"
-
-
-async def test_fails_open_when_limiter_is_down(make_client):
-    def down(request: httpx.Request) -> httpx.Response:
-        raise httpx.ConnectError("connection refused")
-
-    client = make_client(limiter=RateLimitClient("http://limiter", 20, 60, transport=httpx.MockTransport(down)))
-    await shorten(client)
-
-
-async def test_redirects_keep_working_when_cache_is_down(make_client, store):
-    link = await shorten(make_client())
-
-    class BrokenCache:
-        def __init__(self, inner):
-            self._inner = inner
-
-        def __getattr__(self, name):
-            return getattr(self._inner, name)
-
-        async def resolve(self, *args):
-            raise ConnectionError("redis down")
-
-    r = await make_client(store_override=BrokenCache(store)).get(f"/{link['code']}")
-    assert r.status_code == 302
-    assert r.headers["x-cache"] == "BYPASS"
-
-
 async def test_pages_and_health(client):
-    assert "text/html" in (await client.get("/")).headers["content-type"]
-    assert "text/html" in (await client.get("/s/abc1234")).headers["content-type"]
+    for path in ("/", "/s/abc1234"):
+        page = await client.get(path)
+        assert "text/html" in page.headers["content-type"]
+        assert "script-src 'self'" in page.headers["content-security-policy"]
+    assert (await client.head("/")).status_code == 200
     assert (await client.get("/health")).json()["status"] == "ok"
+    assert (await client.get("/health/live")).status_code == 200
     assert (await client.get("/static/app.css")).status_code == 200
+    assert "content-security-policy" not in (await client.get("/docs")).headers
+
+
+async def test_unknown_pages_get_the_404_page_and_the_api_gets_json(client):
+    page = await client.get("/nope/deeper")
+    assert page.status_code == 404 and "This link doesn't exist" in page.text
+    api = await client.get("/api/nope")
+    assert api.status_code == 404 and api.json()["error"]

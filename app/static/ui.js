@@ -92,7 +92,7 @@
   // ---------- Toast ----------
   // Rises from the bottom edge and leaves the same way. Resolves "action" if the
   // button was pressed, "timeout" otherwise.
-  function toast(message, { action, duration = 5000 } = {}) {
+  function toast(message, { action, duration = 5000, focus = false } = {}) {
     let host = document.querySelector(".toast-host");
     if (!host) {
       host = document.createElement("div");
@@ -132,6 +132,7 @@
         btn.textContent = action;
         btn.addEventListener("click", () => close("action"));
         el.appendChild(btn);
+        if (focus) btn.focus();
       }
       el.addEventListener("dismiss", () => close("timeout"));
       const timer = setTimeout(() => close("timeout"), duration);
@@ -143,6 +144,50 @@
     const nav = document.querySelector(".nav"), sentinel = document.querySelector(".sentinel");
     if (!nav || !sentinel) return;
     new IntersectionObserver(([e]) => nav.classList.toggle("stuck", !e.isIntersecting)).observe(sentinel);
+  }
+
+  // ---------- Talking to the server ----------
+  // Never waits forever, and says in plain words what went wrong.
+  async function api(path, { timeout = 10_000, ...options } = {}) {
+    let r;
+    try {
+      r = await fetch(path, { ...options, signal: AbortSignal.timeout(timeout) });
+    } catch (e) {
+      const slow = e.name === "TimeoutError";
+      return { ok: false, status: 0, body: {}, error: slow ? "The server is taking too long. Try again." : "Couldn't reach the server. Check your connection." };
+    }
+    const body = await r.json().catch(() => ({}));
+    return { ok: r.ok, status: r.status, body, error: r.ok ? null : body.error || "Something went wrong. Try again." };
+  }
+
+  // Repeats while someone is looking. A forgotten tab stops asking after five minutes,
+  // because hosted Redis and Postgres plans count every request.
+  const IDLE = 5 * 60_000;
+  let active = Date.now();
+  const idle = () => Date.now() - active > IDLE;
+  const pollers = [];
+  const wake = () => { const slept = idle(); active = Date.now(); if (slept) pollers.forEach((run) => run()); };
+  for (const type of ["pointerdown", "pointermove", "keydown", "scroll", "focus"]) addEventListener(type, wake, { passive: true });
+  function poll(ms, fn, onPause) {
+    let running = false;
+    const run = async () => {
+      if (running || document.visibilityState !== "visible") return;
+      if (idle()) { onPause?.(); return; }
+      running = true;
+      try { await fn(); } finally { running = false; }
+    };
+    pollers.push(run);
+    document.addEventListener("visibilitychange", () => { if (document.visibilityState === "visible") { active = Date.now(); run(); } });
+    run();
+    setInterval(run, ms);
+  }
+
+  // Copies, or selects the text and says how to copy it. Returns the words for the button.
+  async function copy(text, el) {
+    try { await navigator.clipboard.writeText(text); return "Copied ✓"; } catch {}
+    getSelection().selectAllChildren(el);
+    try { if (document.execCommand("copy")) return "Copied ✓"; } catch {}
+    return matchMedia("(hover: none)").matches ? "Hold to copy" : /Mac/.test(navigator.platform) ? "Press ⌘C" : "Press Ctrl+C";
   }
 
   // ---------- Formatting ----------
@@ -158,5 +203,5 @@
     return `${Math.round(seconds / 3600)}h ago`;
   }
 
-  window.UI = { Spring, animate, project, rubberband, segmented, toast, stickyNav, fmt, host, ago, reducedMotion };
+  window.UI = { Spring, animate, project, rubberband, segmented, toast, stickyNav, api, poll, copy, fmt, host, ago, reducedMotion };
 })();

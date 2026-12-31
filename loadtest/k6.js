@@ -1,6 +1,6 @@
 // Redirect load test: a realistic read-heavy mix against the compose stack.
 //
-//   docker compose up --build
+//   CREATE_LIMIT=1000 docker compose up --build    (setup makes 200 links from one address)
 //   k6 run loadtest/k6.js
 //
 // Setup creates 200 links. Traffic follows a skewed distribution (a few links
@@ -43,6 +43,7 @@ export function setup() {
     });
     if (res.status === 201) codes.push(res.json("code"));
   }
+  if (codes.length < LINKS) throw new Error(`only ${codes.length} of ${LINKS} links were made: start the stack with CREATE_LIMIT=1000`);
   return { codes };
 }
 

@@ -1,0 +1,29 @@
+# The numbers in the README come from here. Started by hand. Three machines, because
+# GitHub's differ a lot and one lucky or unlucky run says little.
+name: Load test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  k6:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        machine: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - run: CREATE_LIMIT=1000 docker compose up --build --detach --wait --wait-timeout 180
+      - name: Machine
+        run: lscpu | grep -E "Model name|^CPU\(s\)"; free -h | grep Mem
+      - name: Run k6 on the same machine
+        run: docker run --rm --network host -v "$PWD/loadtest:/loadtest:ro" grafana/k6:1.3.0 run --summary-trend-stats "med,p(95),p(99),max" /loadtest/k6.js
+      - name: What the stack counted
+        if: always()
+        run: sleep 5; curl -s http://localhost:8080/api/system
+      - if: always()
+        run: docker compose logs --tail 20 lb api worker

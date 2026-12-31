@@ -12,7 +12,14 @@ OWN = {"snip.example"}
         ("https://example.com/a?b=1#c", "https://example.com/a?b=1#c"),
         ("  http://example.com  ", "http://example.com"),
         ("example.com/page", "https://example.com/page"),
-        ("http://localhost:3000/x", "http://localhost:3000/x"),
+        ("example.com:8080/x", "https://example.com:8080/x"),
+        ("example.com/login?next=https://foo.com/", "https://example.com/login?next=https://foo.com/"),
+        ("HTTPS://Example.COM/Path", "https://example.com/Path"),
+        ("https://example.com./x", "https://example.com/x"),
+        ("https://bücher.de/ü?q=é", "https://xn--bcher-kva.de/ü?q=é"),
+        # A Cyrillic "а" shows for what it is.
+        ("https://\u0430pple.com", "https://xn--pple-43d.com"),
+        ("http://[2606:4700::1111]:80/", "http://[2606:4700::1111]:80/"),
     ],
 )
 def test_accepts_and_normalizes(raw, expected):
@@ -29,6 +36,24 @@ def test_accepts_and_normalizes(raw, expected):
         "https://bank.com@evil.example/login",
         "https://exa mple.com",
         "https://nodot",
+        "https://.",
+        "mailto:me@example.com",
+        "http://[::1",
+        "https://example.com:99999/x",
+        "https://example.com:abc/",
+        "https://a.com\\.evil.example/",
+        "https://exa\u202emple.com",
+        "https://example.com/\ud800",
+        "http://localhost:3000/x",
+        "http://127.0.0.1/",
+        "http://127.1/",
+        "http://2130706433/",
+        "http://0x7f.1/",
+        "http://169.254.169.254/latest/meta-data",
+        "http://192.168.1.1/",
+        "http://[::1]/",
+        "https://snip.example./abc1234",
+        "https://\uff53nip.example/abc1234",
         "https://snip.example/abc1234",
         "https://example.com/" + "a" * 3000,
     ],
@@ -43,7 +68,7 @@ def test_valid_aliases(alias):
     assert validate_alias(alias) == alias
 
 
-@pytest.mark.parametrize("alias", ["ab", "has space", "x" * 33, "api", "Static", "s", "a/b"])
+@pytest.mark.parametrize("alias", ["ab", "has space", "x" * 33, "api", "Static", "s", "a/b", "line\n"])
 def test_invalid_or_reserved_aliases(alias):
     with pytest.raises(InvalidURL):
         validate_alias(alias)
@@ -69,10 +94,16 @@ def test_referrer_host():
     assert referrer_host("https://news.ycombinator.com/item?id=1") == "news.ycombinator.com"
     assert referrer_host("") == "direct"
     assert referrer_host("not a url") == "direct"
+    assert referrer_host("http://[::1") == "direct"
+    assert "\0" not in referrer_host("http://a\0b.com/")
 
 
 def test_database_url_from_provider():
-    url, args = database_settings("postgresql://u:p@host.neon.tech/db?sslmode=require&channel_binding=require")
+    url, args = database_settings(
+        "postgresql://u:p@host.neon.tech/db?sslmode=require&channel_binding=require"
+    )
     assert url == "postgresql+asyncpg://u:p@host.neon.tech/db"
     assert args == {"ssl": "require"}
+    url, args = database_settings("postgres://u:p@x-pooler.neon.tech/db?sslmode=require")
+    assert args["statement_cache_size"] == 0 and "prepared_statement_cache_size=0" in url
     assert database_settings("sqlite+aiosqlite:///x.db") == ("sqlite+aiosqlite:///x.db", {})

@@ -1,4 +1,5 @@
 import os
+from dataclasses import replace
 
 import fakeredis
 import httpx
@@ -8,7 +9,7 @@ import redis.asyncio as redis
 from app.config import Settings, database_settings
 from app.db import Base, Database
 from app.main import create_app
-from app.ratelimit import NoLimit
+from app.ratelimit import CreateLimiter
 from app.store import MemoryStore, RedisStore
 from app.worker import Aggregator
 
@@ -30,16 +31,16 @@ def clock() -> FakeClock:
 
 
 @pytest.fixture
-async def db(tmp_path):
+async def db(tmp_path, clock):
     """SQLite by default; a real Postgres when DATABASE_TEST_URL is set, as in CI.
     The upsert SQL differs between the two, so CI must exercise Postgres."""
     url = os.environ.get("DATABASE_TEST_URL")
     if url:
-        database = Database(*database_settings(url))
+        database = Database(*database_settings(url), clock=clock)
         async with database.engine.begin() as conn:
             await conn.run_sync(Base.metadata.drop_all)
     else:
-        database = Database(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}")
+        database = Database(f"sqlite+aiosqlite:///{tmp_path / 'test.db'}", clock=clock)
     await database.create_schema()
     yield database
     await database.close()
@@ -74,8 +75,14 @@ def make_client(db, store, clock, settings):
     """Build an HTTP client for an app wired to the test db/store (and optional limiter)."""
     clients = []
 
-    def make(limiter=None, store_override=None) -> httpx.AsyncClient:
-        app = create_app(settings, db, store_override or store, limiter or NoLimit(), clock)
+    def make(limiter=None, store_override=None, **changes) -> httpx.AsyncClient:
+        app = create_app(
+            replace(settings, **changes),
+            db,
+            store_override or store,
+            limiter or CreateLimiter(store, "test", limit=0),
+            clock,
+        )
         client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test")
         clients.append(client)
         return client

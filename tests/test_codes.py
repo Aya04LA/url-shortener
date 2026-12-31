@@ -30,7 +30,7 @@ def test_consecutive_ids_are_not_guessable():
     codes = [gen.encode(i) for i in range(1, 51)]
     assert codes != sorted(codes)
     # Neighbouring ids share almost no characters in the same positions.
-    same = sum(a == b for x, y in zip(codes, codes[1:]) for a, b in zip(x, y))
+    same = sum(a == b for x, y in zip(codes, codes[1:], strict=False) for a, b in zip(x, y, strict=False))
     assert same < len(codes) * CODE_LENGTH * 0.2
 
 
