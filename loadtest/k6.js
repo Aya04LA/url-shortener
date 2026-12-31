@@ -47,7 +47,7 @@ export function setup() {
   return { codes };
 }
 
-http.setResponseCallback(http.expectedStatuses(302, 404));
+http.setResponseCallback(http.expectedStatuses(201, 302, 404));
 
 export default function ({ codes }) {
   if (Math.random() < 0.02) {

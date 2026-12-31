@@ -113,6 +113,7 @@ def create_app(
     aggregator = Aggregator(store, db)
     lookups: dict[str, asyncio.Task] = {}  # database lookups under way, by code
     background: set[asyncio.Task] = set()
+    last_complaint = float("-inf")
     uncounted = 0  # clicks this instance redirected while Redis was unreachable
 
     @asynccontextmanager
@@ -163,13 +164,20 @@ def create_app(
     def is_api(request: Request) -> bool:
         return request.url.path.startswith(("/api/", "/health"))
 
+    def complain(e: Exception) -> None:
+        """Once a second at most: during an outage, a line per request would be extra load."""
+        nonlocal last_complaint
+        if time.monotonic() - last_complaint >= 1:
+            last_complaint = time.monotonic()
+            log.warning("cache unavailable, using the database: %s: %s", type(e).__name__, e)
+
     async def try_cache(call, *args) -> bool:
         """The cache only makes things faster: when it's down, carry on without it."""
         try:
             await call(*args)
             return True
         except Exception as e:
-            log.warning("cache unavailable for %s: %s", call.__name__, e)
+            complain(e)
             return False
 
     async def bury_later(code: str) -> None:
@@ -366,7 +374,7 @@ def create_app(
             result = await store.resolve(code, now, ref, device)
         except Exception as e:
             # Cache down: keep redirecting from the database, without counting.
-            log.warning("cache unavailable, falling back to the database: %s", e)
+            complain(e)
             result, status = None, "BYPASS"
 
         if result is NOT_FOUND:

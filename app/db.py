@@ -11,7 +11,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
 import asyncpg
-from sqlalchemy import BigInteger, DateTime, Integer, String, Text, delete, func, select, update
+from sqlalchemy import BigInteger, DateTime, Integer, String, Text, case, delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.exc import DataError, IntegrityError, InterfaceError, OperationalError
@@ -307,10 +307,14 @@ class Database:
                     set_={"count": ClickDim.count + stmt.excluded.count},
                 )
             )
-            for link_id, n in totals.items():
-                await s.execute(
-                    update(Link).where(Link.id == link_id).values(click_count=Link.click_count + n)
-                )
+            # One statement for all links: a round trip per link would be most of the work.
+            added = case(dict(totals), value=Link.id, else_=0)
+            await s.execute(
+                update(Link)
+                .where(Link.id.in_(totals))
+                .values(click_count=Link.click_count + added)
+                .execution_options(synchronize_session=False)
+            )
         return len(events)
 
     async def link_stats(self, code: str) -> dict | None:

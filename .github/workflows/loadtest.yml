@@ -1,6 +1,6 @@
 # The numbers in the README come from here. Started by hand, or when the test itself
-# changes on a branch. Three machines, because
-# GitHub's differ a lot and one lucky or unlucky run says little.
+# changes on a branch. Six machines, because GitHub's differ a lot and one lucky or
+# unlucky run says little.
 name: Load test
 
 on:
@@ -18,7 +18,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        machine: [1, 2, 3]
+        machine: [1, 2, 3, 4, 5, 6]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - run: CREATE_LIMIT=1000 docker compose up --build --detach --wait --wait-timeout 180
@@ -28,6 +28,6 @@ jobs:
         run: docker run --rm --network host -v "$PWD/loadtest:/loadtest:ro" grafana/k6:1.3.0 run --summary-trend-stats "med,p(95),p(99),max" /loadtest/k6.js
       - name: What the stack counted
         if: always()
-        run: sleep 5; curl -s http://localhost:8080/api/system
+        run: for i in 1 2 3 4 5 6; do curl -s http://localhost:8080/api/system; echo; sleep 5; done
       - if: always()
         run: docker compose logs --tail 20 lb api worker
